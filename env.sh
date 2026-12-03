@@ -22,6 +22,8 @@ elif [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
     "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
     "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
     "$HOME/.local/share/Steam/steamapps/common"/Proton*; do
+    # (A Proton for another CPU, such as GE-Proton's aarch64 build, is not one we can run.)
+    case "$cand" in *aarch64*|*arm64*) continue;; esac
     if [ -x "$cand/files/bin/wine" ]; then
       PROTON_DIR="$cand"
       break
