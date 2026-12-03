@@ -17,6 +17,8 @@ pub mod config;
 pub mod host;
 pub mod interp;
 pub mod proto;
+pub mod savepack;
+pub mod saves;
 pub mod session;
 
 pub use client::Client;

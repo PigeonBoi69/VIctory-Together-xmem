@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
+anyhow.workspace = true
+zlib-rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

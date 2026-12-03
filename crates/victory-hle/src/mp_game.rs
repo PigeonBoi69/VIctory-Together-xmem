@@ -232,6 +232,14 @@ fn run(base: usize, cfg: &Config) {
         }
     };
     tracing::info!(role = ?cfg.role, name = %cfg.name, addr = %session.local_addr(), "multiplayer: started; the local player is read from the ped, the others are shown in the menu's title tab");
+    // The shared save (VICTORY_MP_SHARED_SAVE=1, joining a server that keeps one): each
+    // save the game writes goes back to it.
+    if cfg.role == Role::Join && std::env::var("VICTORY_MP_SHARED_SAVE").is_ok_and(|v| v.trim() == "1") {
+        match cfg.socket_addr() {
+            Ok(server) => send_saves(server),
+            Err(e) => tracing::warn!(error = %e, "multiplayer: the shared save's server address"),
+        }
+    }
     feed::set_camera_reader(read_camera);
     let (mut last_show, mut last_log) = (Instant::now() - SHOW_EVERY, Instant::now());
     let mut previous: Option<(Instant, [f32; 3])> = None;
@@ -404,6 +412,58 @@ fn run(base: usize, cfg: &Config) {
             );
         }
     }
+}
+
+/// The newest change of any file under `dir`.
+fn newest_change(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    let mut todo = vec![dir.to_owned()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                todo.push(e.path());
+            } else if let Ok(t) = meta.modified() {
+                newest = newest.max(Some(t));
+            }
+        }
+    }
+    newest
+}
+
+/// Sends the game's saves to the server's shared save each time the game has written
+/// them (checked every 10 s; sent once they have been still for 5 s). What was there at
+/// the start (the shared save the launcher took) is not sent back.
+fn send_saves(server: std::net::SocketAddr) {
+    let _ = std::thread::Builder::new().name("mp-shared-save".into()).spawn(move || {
+        let title = crate::runtime::title();
+        let saves = title.saves();
+        let name = format!("{:08X}", title.id);
+        let mut sent = newest_change(&saves);
+        tracing::info!(%server, saves = %saves.display(), "multiplayer: the game's saves go to the server's shared save after each save");
+        let mut failed_once = false;
+        loop {
+            std::thread::sleep(Duration::from_secs(10));
+            let Some(now) = newest_change(&saves) else { continue };
+            if Some(now) <= sent || now.elapsed().unwrap_or_default() < Duration::from_secs(5) {
+                continue;
+            }
+            let result = victory_mp::savepack::pack_bytes(&name, &saves, "the session's shared save")
+                .and_then(|(info, bytes)| victory_mp::saves::upload(server, &bytes, Duration::from_secs(10)).map(|()| (info, bytes.len())));
+            match result {
+                Ok((info, len)) => {
+                    sent = Some(now);
+                    tracing::info!(files = info.files, kb = len / 1024, "multiplayer: the game's save was sent to the server's shared save");
+                }
+                Err(e) if !failed_once => {
+                    failed_once = true;
+                    tracing::warn!(error = %format!("{e:#}"), "multiplayer: the save could not be sent to the server (tried again after the next save)");
+                    sent = Some(now);
+                }
+                Err(_) => sent = Some(now),
+            }
+        }
+    });
 }
 
 /// Said once: the first drive's model and tilt.

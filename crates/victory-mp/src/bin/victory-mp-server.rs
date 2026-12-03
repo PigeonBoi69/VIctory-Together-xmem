@@ -7,11 +7,17 @@
 //! ```text
 //! victory-mp-server [--bind 0.0.0.0:47770] [--name "My server"] [--max-players 8]
 //!                   [--allow allow.txt] [--bans bans.txt] [--status-secs 60]
+//!                   [--save world-save.zip | --save off]
 //! ```
+//!
+//! The server also keeps the session's **shared save** (`victory_mp::saves`): a game
+//! save pack the players' launchers take before the game starts, and the games send
+//! back after each of their saves (the newest is kept). It is served over TCP on the
+//! same port number; `--save off` (or `MP_SAVE=off`) turns it off.
 //!
 //! Each option can also come from the environment (handy for Docker):
 //! `MP_BIND`, `MP_PORT` (just the port, on all addresses), `MP_SERVER_NAME`,
-//! `MP_MAX_PLAYERS`, `MP_ALLOW`, `MP_BANS`, `MP_STATUS_SECS`; a command-line
+//! `MP_MAX_PLAYERS`, `MP_ALLOW`, `MP_BANS`, `MP_STATUS_SECS`, `MP_SAVE`; a command-line
 //! option wins. `RUST_LOG` sets the log level (`info` by default).
 //!
 //! `--allow` names a file of IP addresses, one a line (`#` starts a comment):
@@ -29,7 +35,8 @@
 
 use std::collections::HashSet;
 use std::io::{self, BufRead};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
@@ -38,8 +45,8 @@ use victory_mp::proto::MAX_PLAYERS;
 use victory_mp::{Event, Host, Ms, Out, TICK_MS};
 
 const USAGE: &str = "usage: victory-mp-server [--bind 0.0.0.0:47770] [--name NAME] [--max-players 8]
-                         [--allow FILE] [--bans FILE] [--status-secs 60]
-(or the environment: MP_BIND / MP_PORT, MP_SERVER_NAME, MP_MAX_PLAYERS, MP_ALLOW, MP_BANS, MP_STATUS_SECS)";
+                         [--allow FILE] [--bans FILE] [--status-secs 60] [--save FILE|off]
+(or the environment: MP_BIND / MP_PORT, MP_SERVER_NAME, MP_MAX_PLAYERS, MP_ALLOW, MP_BANS, MP_STATUS_SECS, MP_SAVE)";
 
 struct Options {
     bind: SocketAddr,
@@ -48,6 +55,8 @@ struct Options {
     allow: Option<PathBuf>,
     bans: Option<PathBuf>,
     status_secs: u64,
+    /// The shared save's file (`None`: off).
+    save: Option<PathBuf>,
 }
 
 fn options() -> Result<Options, String> {
@@ -64,6 +73,7 @@ fn options() -> Result<Options, String> {
             "--allow",
             "--bans",
             "--status-secs",
+            "--save",
         ]
         .contains(&a.as_str())
     }) {
@@ -107,6 +117,11 @@ fn options() -> Result<Options, String> {
         allow: get("--allow", "MP_ALLOW").map(PathBuf::from),
         bans: get("--bans", "MP_BANS").map(PathBuf::from),
         status_secs,
+        save: match get("--save", "MP_SAVE") {
+            Some(v) if v.trim().eq_ignore_ascii_case("off") => None,
+            Some(v) => Some(PathBuf::from(v.trim())),
+            None => Some(PathBuf::from("world-save.zip")),
+        },
     })
 }
 
@@ -219,6 +234,14 @@ fn console() -> mpsc::Receiver<String> {
             }
         });
     rx
+}
+
+/// What the shared save's thread asks of the session: who may send it, who may take it.
+#[derive(Default)]
+struct Gate {
+    players: HashSet<IpAddr>,
+    allow: Option<HashSet<IpAddr>>,
+    bans: HashSet<IpAddr>,
 }
 
 struct Server {
@@ -382,6 +405,29 @@ fn main() {
             "the allow list is empty, so nobody can join until addresses are added to it"
         );
     }
+    // The shared save, on TCP at the same address.
+    let gate = Arc::new(Mutex::new(Gate::default()));
+    if let Some(path) = opts.save.clone() {
+        match TcpListener::bind(opts.bind) {
+            Ok(listener) => {
+                let store = Arc::new(victory_mp::saves::SaveStore::new(path.clone()));
+                let (g1, g2) = (Arc::clone(&gate), Arc::clone(&gate));
+                let access = Arc::new(victory_mp::saves::Access {
+                    may_get: Box::new(move |ip| {
+                        let g = g1.lock().unwrap_or_else(|e| e.into_inner());
+                        !g.bans.contains(&ip) && g.allow.as_ref().is_none_or(|a| a.contains(&ip))
+                    }),
+                    may_put: Box::new(move |ip| {
+                        let g = g2.lock().unwrap_or_else(|e| e.into_inner());
+                        g.players.contains(&ip) && !g.bans.contains(&ip)
+                    }),
+                });
+                tracing::info!(file = %path.display(), has_one = store.current().is_some(), "shared save: served on TCP (the players' launchers take it; their games send it back)");
+                let _ = std::thread::Builder::new().name("shared-save".into()).spawn(move || victory_mp::saves::serve(listener, store, access));
+            }
+            Err(e) => tracing::warn!(error = %e, addr = %opts.bind, "shared save: could not listen on TCP; it is off"),
+        }
+    }
     let commands = console();
     let mut buf = [0u8; 2048];
     let mut next_tick: Ms = 0;
@@ -416,6 +462,12 @@ fn main() {
         if now >= next_tick {
             next_tick = now + TICK_MS;
             let outs = server.host.tick(now);
+            {
+                let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+                g.players = server.host.players().filter_map(|p| server.host.addr_of(p.id)).map(|a| canonical(a.ip())).collect();
+                g.allow = server.allow.as_ref().map(|a| a.ips.iter().map(|ip| canonical(*ip)).collect());
+                g.bans = server.bans.as_ref().map(|b| b.ips.iter().map(|ip| canonical(*ip)).collect()).unwrap_or_default();
+            }
             server.send(outs);
             for e in server.host.drain_events() {
                 match e {

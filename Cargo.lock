@@ -828,8 +828,11 @@ dependencies = [
 name = "victory-mp"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
+ "zlib-rs",
 ]
 
 [[package]]
