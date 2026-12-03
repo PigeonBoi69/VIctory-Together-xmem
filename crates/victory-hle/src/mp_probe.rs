@@ -41,12 +41,7 @@ fn settings() -> Option<&'static Settings> {
     static S: OnceLock<Option<Settings>> = OnceLock::new();
     S.get_or_init(|| {
         let on = std::env::var("VICTORY_MP_PROBE").is_ok_and(|v| v.trim() == "1");
-        let num = |k: &str, d: u64| {
-            std::env::var(k)
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(d)
-        };
+        let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(d);
         on.then(|| Settings {
             every: Duration::from_millis(num("VICTORY_MP_PROBE_MS", 1000).max(100)),
             samples: num("VICTORY_MP_PROBE_SAMPLES", 60).clamp(1, 600) as u32,
@@ -65,23 +60,12 @@ fn read(at: usize, n: usize) -> Option<Vec<u8>> {
     let mut done = 0usize;
     // SAFETY: the kernel copies at most `n` bytes into `out`, and fails where
     // there is nothing to read.
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            at as *const _,
-            out.as_mut_ptr().cast(),
-            n,
-            &mut done,
-        )
-    };
+    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), n, &mut done) };
     (ok != 0 && done == n).then_some(out)
 }
 
 fn qword(bytes: &[u8], at: usize) -> usize {
-    bytes
-        .get(at..at + 8)
-        .and_then(|b| b.try_into().ok())
-        .map_or(0, u64::from_le_bytes) as usize
+    bytes.get(at..at + 8).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes) as usize
 }
 
 /// `bytes` as log lines of 16 words, each with its offset from `start`.
@@ -90,15 +74,8 @@ fn lines(what: &str, bytes: &[u8]) -> Vec<String> {
         .chunks(64)
         .enumerate()
         .map(|(i, row)| {
-            let words: Vec<String> = row
-                .chunks(4)
-                .map(|w| {
-                    w.iter()
-                        .rev()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                })
-                .collect();
+            let words: Vec<String> =
+                row.chunks(4).map(|w| w.iter().rev().map(|b| format!("{b:02x}")).collect::<String>()).collect();
             format!("{what}+{:#05x}: {}", i * 64, words.join(" "))
         })
         .collect()
@@ -107,9 +84,7 @@ fn lines(what: &str, bytes: &[u8]) -> Vec<String> {
 /// Whether `p` could be an object of the game's (not in its image, in the
 /// user range, aligned).
 fn plausible(p: usize, base: usize) -> bool {
-    (0x1_0000..0x0000_7fff_ffff_0000).contains(&p)
-        && p.is_multiple_of(8)
-        && !(base..base + IMAGE_SPAN).contains(&p)
+    (0x1_0000..0x0000_7fff_ffff_0000).contains(&p) && p.is_multiple_of(8) && !(base..base + IMAGE_SPAN).contains(&p)
 }
 
 /// Starts the sampling thread (when the probe is on): a thread of ours, as
@@ -121,45 +96,32 @@ pub(crate) fn start(base: usize) {
     if base == 0 {
         return;
     }
-    let _ = std::thread::Builder::new()
-        .name("victory-mp-probe".into())
-        .spawn(move || {
-            let mut taken = 0;
-            let begun = Instant::now();
-            while taken < cfg.samples {
-                std::thread::sleep(cfg.every);
-                if sample(base, taken + 1, begun.elapsed().as_millis() as u64) {
-                    taken += 1;
-                } else {
-                    std::thread::sleep(Duration::from_secs(3));
-                }
+    let _ = std::thread::Builder::new().name("victory-mp-probe".into()).spawn(move || {
+        let mut taken = 0;
+        let begun = Instant::now();
+        while taken < cfg.samples {
+            std::thread::sleep(cfg.every);
+            if sample(base, taken + 1, begun.elapsed().as_millis() as u64) {
+                taken += 1;
+            } else {
+                std::thread::sleep(Duration::from_secs(3));
             }
-            tracing::info!(samples = taken, "mp probe: done");
-        });
+        }
+        tracing::info!(samples = taken, "mp probe: done");
+    });
 }
 
 /// One sample; false where the ped is not there to read yet.
 fn sample(base: usize, n: u32, now: u64) -> bool {
-    let Some(ped) = read(base + PLAYER_PED, 8)
-        .map(|b| qword(&b, 0))
-        .filter(|&p| p != 0)
-    else {
+    let Some(ped) = read(base + PLAYER_PED, 8).map(|b| qword(&b, 0)).filter(|&p| p != 0) else {
         tracing::info!("mp probe: no player ped yet");
         return false;
     };
     let Some(ped_bytes) = read(ped, PED_BYTES) else {
-        tracing::info!(
-            ped = format_args!("{ped:#x}"),
-            "mp probe: the ped is not readable"
-        );
+        tracing::info!(ped = format_args!("{ped:#x}"), "mp probe: the ped is not readable");
         return false;
     };
-    tracing::info!(
-        sample = n,
-        ms = now,
-        ped = format_args!("{ped:#x}"),
-        "mp probe: sample"
-    );
+    tracing::info!(sample = n, ms = now, ped = format_args!("{ped:#x}"), "mp probe: sample");
     for l in lines("ped", &ped_bytes) {
         tracing::info!("mp probe: {l}");
     }
@@ -172,20 +134,14 @@ fn sample(base: usize, n: u32, now: u64) -> bool {
         }
         seen.push(p);
         if let Some(obj) = read(p, LINK_BYTES) {
-            tracing::info!(
-                at = format_args!("ped+{off:#x}"),
-                ptr = format_args!("{p:#x}"),
-                "mp probe: link"
-            );
+            tracing::info!(at = format_args!("ped+{off:#x}"), ptr = format_args!("{p:#x}"), "mp probe: link");
             for l in lines("link", &obj) {
                 tracing::info!("mp probe: {l}");
             }
         }
     }
     // The player's vehicle, when in one.
-    if let Some(veh) = read(base + PLAYER_VEHICLE, 8)
-        .map(|b| qword(&b, 0))
-        .filter(|&p| p != 0)
+    if let Some(veh) = read(base + PLAYER_VEHICLE, 8).map(|b| qword(&b, 0)).filter(|&p| p != 0)
         && let Some(bytes) = read(veh, VEHICLE_BYTES)
     {
         tracing::info!(ptr = format_args!("{veh:#x}"), "mp probe: vehicle");

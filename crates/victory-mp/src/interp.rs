@@ -50,6 +50,13 @@ pub struct Sample {
     pub speed: f32,
     pub flags: u8,
     pub vehicle: u64,
+    pub pitch: f32,
+    pub roll: f32,
+    pub wanted: u8,
+    pub motion: u8,
+    /// The newest snapshot's game clock and weather (not smoothed).
+    pub clock_s: u32,
+    pub weather: [u8; 2],
     /// Carried on past the newest snapshot (the packets are late or lost).
     pub extrapolated: bool,
 }
@@ -112,6 +119,12 @@ impl Interpolator {
             speed: s.speed,
             flags: s.flags,
             vehicle: s.vehicle,
+            pitch: s.pitch,
+            roll: s.roll,
+            wanted: s.wanted,
+            motion: s.motion,
+            clock_s: last.clock_s,
+            weather: last.weather,
             extrapolated,
         };
         if target <= *first_t {

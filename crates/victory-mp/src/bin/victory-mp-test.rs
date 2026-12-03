@@ -4,6 +4,8 @@
 //! ```text
 //! victory-mp-test serve [--bind 0.0.0.0:47770] [--name Host] [--circle] [--center X,Y,Z]
 //! victory-mp-test bot   --addr 127.0.0.1:47770 [--name Bot] [--radius 20] [--seconds 30]
+//!                       [--clock HH:MM] [--weather N] [--wanted 0-5]   (what the bot says of its game)
+//!                       [--vehicle HASH]   (driving a car of that model hash, hex)
 //!                       [--loss 0.1] [--dup 0.05] [--delay 40]
 //! ```
 //!
@@ -105,6 +107,13 @@ fn main() {
             ""
         }
     );
+    let clock0: Option<u32> = opt("--clock").and_then(|v| {
+        let (h, m) = v.split_once(':')?;
+        Some(h.parse::<u32>().ok()? % 24 * 3600 + m.parse::<u32>().ok()? % 60 * 60)
+    });
+    let weather = opt("--weather").and_then(|v| v.parse::<u8>().ok()).unwrap_or(255);
+    let vehicle = opt("--vehicle").and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+    let wanted = opt("--wanted").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(5);
     let limit = opt("--seconds")
         .and_then(|v| v.parse::<f32>().ok())
         .map(Duration::from_secs_f32);
@@ -122,7 +131,15 @@ fn main() {
             0.0
         };
         let (x, y) = (radius * a.cos(), radius * a.sin());
+        // A game clock running 30 times faster than real time (a game minute is two
+        // seconds), from `--clock HH:MM`.
+        let clock_s = clock0.map_or(victory_mp::proto::NO_CLOCK, |c0| (c0 + (t.as_secs_f32() * 30.0) as u32) % 86_400);
         session.set_local(Snapshot {
+            vehicle,
+            flags: if vehicle != 0 { victory_mp::proto::flags::IN_VEHICLE | victory_mp::proto::flags::DRIVER } else { 0 },
+            clock_s,
+            weather: [weather, weather],
+            wanted,
             speed: if circle { speed } else { 0.0 },
             heading: a + std::f32::consts::FRAC_PI_2,
             ..Snapshot::at(0, [center[0] + x, center[1] + y, center[2]])

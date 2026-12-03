@@ -50,15 +50,11 @@ fn settings() -> Option<&'static Settings> {
             .ok()
             .and_then(|v| {
                 let (a, b) = v.split_once('-')?;
-                let hex =
-                    |s: &str| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+                let hex = |s: &str| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
                 Some((hex(a)?, hex(b)?)).filter(|(a, b)| a < b && b - a <= 0x400_0000)
             })
             .unwrap_or(WINDOW);
-        let samples = std::env::var("VICTORY_MP_CAMPROBE_SAMPLES")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(45);
+        let samples = std::env::var("VICTORY_MP_CAMPROBE_SAMPLES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(45);
         Some(Settings { window, samples })
     })
     .as_ref()
@@ -74,28 +70,16 @@ fn read(at: usize, n: usize) -> Option<Vec<u8>> {
     let mut done = 0usize;
     // SAFETY: the kernel copies at most `n` bytes into `out`, and fails where
     // there is nothing to read.
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            at as *const _,
-            out.as_mut_ptr().cast(),
-            n,
-            &mut done,
-        )
-    };
+    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), n, &mut done) };
     (ok != 0 && done == n).then_some(out)
 }
 
 fn qword(b: &[u8], at: usize) -> usize {
-    b.get(at..at + 8)
-        .and_then(|w| w.try_into().ok())
-        .map_or(0, u64::from_le_bytes) as usize
+    b.get(at..at + 8).and_then(|w| w.try_into().ok()).map_or(0, u64::from_le_bytes) as usize
 }
 
 fn float(b: &[u8], at: usize) -> Option<f32> {
-    b.get(at..at + 4)
-        .and_then(|w| w.try_into().ok())
-        .map(f32::from_le_bytes)
+    b.get(at..at + 4).and_then(|w| w.try_into().ok()).map(f32::from_le_bytes)
 }
 
 /// The three rows at `at` (`stride` bytes apart) when they are a rotation
@@ -112,13 +96,8 @@ fn rotation(b: &[u8], at: usize, stride: usize) -> Option<[[f32; 3]; 3]> {
     }
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let unit = m.iter().all(|r| (0.96..=1.04).contains(&dot(*r, *r)));
-    let square = dot(m[0], m[1]).abs() < 0.04
-        && dot(m[0], m[2]).abs() < 0.04
-        && dot(m[1], m[2]).abs() < 0.04;
-    let aligned = m
-        .iter()
-        .flatten()
-        .all(|v| v.abs() < 1e-6 || (v.abs() - 1.0).abs() < 1e-6);
+    let square = dot(m[0], m[1]).abs() < 0.04 && dot(m[0], m[2]).abs() < 0.04 && dot(m[1], m[2]).abs() < 0.04;
+    let aligned = m.iter().flatten().all(|v| v.abs() < 1e-6 || (v.abs() - 1.0).abs() < 1e-6);
     (unit && square && !aligned).then_some(m)
 }
 
@@ -137,9 +116,7 @@ fn find(b: &[u8]) -> Vec<(usize, usize)> {
 
 /// Whether `p` could be an object (as in `mp_probe`).
 fn plausible(p: usize, base: usize) -> bool {
-    (0x1_0000..0x0000_7fff_ffff_0000).contains(&p)
-        && p.is_multiple_of(8)
-        && !(base..base + IMAGE_SPAN).contains(&p)
+    (0x1_0000..0x0000_7fff_ffff_0000).contains(&p) && p.is_multiple_of(8) && !(base..base + IMAGE_SPAN).contains(&p)
 }
 
 /// Where a candidate is: in the window itself, or in the object a global
@@ -166,9 +143,7 @@ impl Candidate {
     fn address(&self, base: usize) -> Option<usize> {
         match self.place {
             Place::Direct(g) => Some(base + g),
-            Place::Via { global, off } => {
-                Some(qword(&read(base + global, 8)?, 0) + off).filter(|&a| a > off)
-            }
+            Place::Via { global, off } => Some(qword(&read(base + global, 8)?, 0) + off).filter(|&a| a > off),
         }
     }
 }
@@ -191,17 +166,8 @@ fn discover(base: usize, (start, end): (usize, usize)) -> (Vec<Candidate>, usize
             at += CHUNK;
             continue;
         };
-        for (off, stride) in find(&b[..b.len().min(CHUNK + 32)])
-            .into_iter()
-            .filter(|(o, _)| *o < CHUNK)
-        {
-            keep(
-                Candidate {
-                    place: Place::Direct(at + off),
-                    stride,
-                },
-                &mut found,
-            );
+        for (off, stride) in find(&b[..b.len().min(CHUNK + 32)]).into_iter().filter(|(o, _)| *o < CHUNK) {
+            keep(Candidate { place: Place::Direct(at + off), stride }, &mut found);
         }
         for off in (0..CHUNK.min(b.len().saturating_sub(7))).step_by(8) {
             let p = qword(&b, off);
@@ -213,17 +179,9 @@ fn discover(base: usize, (start, end): (usize, usize)) -> (Vec<Candidate>, usize
     }
     let objects = pointers.len();
     for (global, p) in pointers {
-        let Some(b) = read(p, OBJECT_BYTES) else {
-            continue;
-        };
+        let Some(b) = read(p, OBJECT_BYTES) else { continue };
         for (off, stride) in find(&b) {
-            keep(
-                Candidate {
-                    place: Place::Via { global, off },
-                    stride,
-                },
-                &mut found,
-            );
+            keep(Candidate { place: Place::Via { global, off }, stride }, &mut found);
         }
     }
     (found, total, objects)
@@ -235,14 +193,10 @@ pub(crate) fn start(base: usize) {
         return;
     }
     if let Some(cfg) = settings() {
-        let _ = std::thread::Builder::new()
-            .name("victory-mp-camprobe".into())
-            .spawn(move || run(base, cfg));
+        let _ = std::thread::Builder::new().name("victory-mp-camprobe".into()).spawn(move || run(base, cfg));
     }
     if std::env::var("VICTORY_MP_CAMDUMP").is_ok_and(|v| v.trim() == "1") {
-        let _ = std::thread::Builder::new()
-            .name("victory-mp-camdump".into())
-            .spawn(move || camdump(base));
+        let _ = std::thread::Builder::new().name("victory-mp-camdump".into()).spawn(move || camdump(base));
     }
 }
 
@@ -260,45 +214,20 @@ fn camdump(base: usize) {
     while qword(&read(base + PLAYER_PED, 8).unwrap_or_default(), 0) == 0 {
         std::thread::sleep(Duration::from_secs(2));
     }
-    tracing::info!(
-        "mp cam: the dump of the two camera objects starts in 15 s (stand still; zoom or aim, turn the camera, walk)"
-    );
+    tracing::info!("mp cam: the dump of the two camera objects starts in 15 s (stand still; zoom or aim, turn the camera, walk)");
     std::thread::sleep(Duration::from_secs(15));
-    let samples = std::env::var("VICTORY_MP_CAMDUMP_SAMPLES")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(60);
+    let samples = std::env::var("VICTORY_MP_CAMDUMP_SAMPLES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60);
     for n in 1..=samples {
         std::thread::sleep(Duration::from_secs(1));
         for (i, (global, off)) in CAMERAS.iter().enumerate() {
             let p = qword(&read(base + global, 8).unwrap_or_default(), 0);
-            let Some(b) = read(p, CAMERA_BYTES) else {
-                continue;
-            };
+            let Some(b) = read(p, CAMERA_BYTES) else { continue };
             if n == 1 {
-                tracing::info!(
-                    camera = i,
-                    global = format_args!("{global:#x}"),
-                    matrix_at = format_args!("+{off:#x}"),
-                    ptr = format_args!("{p:#x}"),
-                    "mp cam: camera object"
-                );
+                tracing::info!(camera = i, global = format_args!("{global:#x}"), matrix_at = format_args!("+{off:#x}"), ptr = format_args!("{p:#x}"), "mp cam: camera object");
             }
             for (row, chunk) in b.chunks(64).enumerate() {
-                let words: Vec<String> = chunk
-                    .chunks(4)
-                    .map(|w| {
-                        w.iter()
-                            .rev()
-                            .map(|x| format!("{x:02x}"))
-                            .collect::<String>()
-                    })
-                    .collect();
-                tracing::info!(
-                    "mp cam: dump {n} cam{i}+{:#05x}: {}",
-                    row * 64,
-                    words.join(" ")
-                );
+                let words: Vec<String> = chunk.chunks(4).map(|w| w.iter().rev().map(|x| format!("{x:02x}")).collect::<String>()).collect();
+                tracing::info!("mp cam: dump {n} cam{i}+{:#05x}: {}", row * 64, words.join(" "));
             }
         }
     }
@@ -341,28 +270,13 @@ fn run(base: usize, cfg: &Settings) {
         }
         for (i, c) in found.iter().enumerate() {
             let Some(at) = c.address(base) else { continue };
-            let Some(b) = read(at, 3 * c.stride + 16) else {
-                continue;
-            };
-            let Some(m) = rotation(&b, 0, c.stride) else {
-                continue;
-            };
-            let tail: Vec<String> = (0..4)
-                .filter_map(|k| float(&b, 2 * c.stride + 12 + 4 * k))
-                .map(|v| format!("{v:.3}"))
-                .collect();
+            let Some(b) = read(at, 3 * c.stride + 16) else { continue };
+            let Some(m) = rotation(&b, 0, c.stride) else { continue };
+            let tail: Vec<String> = (0..4).filter_map(|k| float(&b, 2 * c.stride + 12 + 4 * k)).map(|v| format!("{v:.3}")).collect();
             tracing::info!(
                 "mp cam: c{i} {} {:.3} {:.3} {:.3} | {:.3} {:.3} {:.3} | {:.3} {:.3} {:.3} | {}",
                 c.key(),
-                m[0][0],
-                m[0][1],
-                m[0][2],
-                m[1][0],
-                m[1][1],
-                m[1][2],
-                m[2][0],
-                m[2][1],
-                m[2][2],
+                m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2],
                 tail.join(" ")
             );
         }
@@ -381,10 +295,7 @@ mod tests {
     /// A matrix turned `a` radians about z, rows `stride` bytes apart.
     fn turned(b: &mut [u8], at: usize, stride: usize, a: f32) {
         let (s, c) = a.sin_cos();
-        for (r, row) in [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
-            .iter()
-            .enumerate()
-        {
+        for (r, row) in [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]].iter().enumerate() {
             for (k, v) in row.iter().enumerate() {
                 put(b, at + r * stride + 4 * k, *v);
             }
@@ -414,10 +325,7 @@ mod tests {
         assert!(rotation(&b, 0, 16).is_none(), "not a unit row");
         // Rows that are unit but not at right angles.
         let mut c = vec![0u8; 64];
-        for (r, row) in [[0.6f32, 0.8, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]]
-            .iter()
-            .enumerate()
-        {
+        for (r, row) in [[0.6f32, 0.8, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]].iter().enumerate() {
             for (k, v) in row.iter().enumerate() {
                 put(&mut c, r * 16 + 4 * k, *v);
             }
@@ -432,24 +340,7 @@ mod tests {
 
     #[test]
     fn keys_say_where_a_candidate_is() {
-        assert_eq!(
-            Candidate {
-                place: Place::Direct(0xab5_6e90),
-                stride: 16
-            }
-            .key(),
-            "g+0xab56e90/16"
-        );
-        assert_eq!(
-            Candidate {
-                place: Place::Via {
-                    global: 0xab5_6e38,
-                    off: 0x40
-                },
-                stride: 12
-            }
-            .key(),
-            "g+0xab56e38->+0x40/12"
-        );
+        assert_eq!(Candidate { place: Place::Direct(0xab5_6e90), stride: 16 }.key(), "g+0xab56e90/16");
+        assert_eq!(Candidate { place: Place::Via { global: 0xab5_6e38, off: 0x40 }, stride: 12 }.key(), "g+0xab56e38->+0x40/12");
     }
 }

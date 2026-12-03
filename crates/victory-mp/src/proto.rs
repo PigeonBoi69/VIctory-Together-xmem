@@ -15,7 +15,9 @@
 use std::f32::consts::TAU;
 
 pub const MAGIC: [u8; 2] = *b"VM";
-pub const VERSION: u8 = 1;
+/// 2: snapshots carry the car's pitch and roll, the wanted level, how the
+/// player moves, and the sender's game clock and weather.
+pub const VERSION: u8 = 2;
 pub const HEADER_LEN: usize = 9;
 /// The host's own player id.
 pub const HOST_ID: u8 = 0;
@@ -62,10 +64,35 @@ pub struct Snapshot {
     pub flags: u8,
     /// The vehicle's model hash, 0 on foot.
     pub vehicle: u64,
+    /// The vehicle's nose up and its roll to the right, radians (sent as 16
+    /// bits of a half turn each); 0 on foot.
+    pub pitch: f32,
+    pub roll: f32,
+    /// The player's wanted level (stars), 0-5.
+    pub wanted: u8,
+    /// How the player moves ([`motion`]).
+    pub motion: u8,
+    /// The sender's game clock, seconds into the day; [`NO_CLOCK`]: not read.
+    pub clock_s: u32,
+    /// The sender's weather: the types blended from and to; 255: not read.
+    pub weather: [u8; 2],
+}
+
+/// `Snapshot.clock_s` when the clock was not read.
+pub const NO_CLOCK: u32 = u32::MAX;
+
+/// `Snapshot.motion`.
+pub mod motion {
+    pub const STILL: u8 = 0;
+    pub const WALK: u8 = 1;
+    pub const RUN: u8 = 2;
+    pub const SPRINT: u8 = 3;
+    /// Sitting (a bench, a couch, a seat that is not a vehicle's).
+    pub const SIT: u8 = 4;
 }
 
 impl Snapshot {
-    pub const WIRE_LEN: usize = 4 + 12 + 2 + 2 + 1 + 8;
+    pub const WIRE_LEN: usize = 4 + 12 + 2 + 2 + 1 + 8 + 2 + 2 + 1 + 1 + 4 + 2;
 
     pub fn at(t_ms: u32, pos: [f32; 3]) -> Snapshot {
         Snapshot {
@@ -75,8 +102,20 @@ impl Snapshot {
             speed: 0.0,
             flags: 0,
             vehicle: 0,
+            pitch: 0.0,
+            roll: 0.0,
+            wanted: 0,
+            motion: motion::STILL,
+            clock_s: NO_CLOCK,
+            weather: [255, 255],
         }
     }
+}
+
+/// An angle in -pi..pi as 16 bits of a half turn.
+fn angle16(a: f32) -> i16 {
+    let a = (a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+    (a / std::f32::consts::PI * 32767.0).round().clamp(-32767.0, 32767.0) as i16
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +279,12 @@ pub fn encode(p: &Packet) -> Vec<u8> {
             out.extend_from_slice(&(cms as u16).to_le_bytes());
             out.push(s.flags);
             out.extend_from_slice(&s.vehicle.to_le_bytes());
+            out.extend_from_slice(&angle16(s.pitch).to_le_bytes());
+            out.extend_from_slice(&angle16(s.roll).to_le_bytes());
+            out.push(s.wanted.min(5));
+            out.push(s.motion);
+            out.extend_from_slice(&s.clock_s.to_le_bytes());
+            out.extend_from_slice(&s.weather);
         }
     }
     out
@@ -364,6 +409,15 @@ pub fn decode(bytes: &[u8]) -> Result<Packet, DecodeError> {
                 speed,
                 flags: r.u8()?,
                 vehicle: r.u64()?,
+                pitch: f32::from(r.u16()? as i16) / 32767.0 * std::f32::consts::PI,
+                roll: f32::from(r.u16()? as i16) / 32767.0 * std::f32::consts::PI,
+                wanted: r.u8()?.min(5),
+                motion: r.u8()?,
+                clock_s: match r.u32()? {
+                    c if c < 86_400 => c,
+                    _ => NO_CLOCK,
+                },
+                weather: [r.u8()?, r.u8()?],
             })
         }
         other => return Err(DecodeError::BadKind(other)),
@@ -387,6 +441,12 @@ mod tests {
             speed: 12.34,
             flags: flags::IN_VEHICLE | flags::DRIVER,
             vehicle: 0x1d27_91ce_e56c_976b,
+            pitch: 0.25,
+            roll: -0.5,
+            wanted: 3,
+            motion: motion::RUN,
+            clock_s: 21 * 3600 + 30 * 60,
+            weather: [3, 7],
         };
         [
             (UNASSIGNED, Message::Join { name: "Ann".into() }),
@@ -455,6 +515,8 @@ mod tests {
                         b.heading
                     );
                     assert!((a.speed - b.speed).abs() < 0.011);
+                    assert!((a.pitch - b.pitch).abs() < 0.001 && (a.roll - b.roll).abs() < 0.001);
+                    assert_eq!((a.wanted, a.motion, a.clock_s, a.weather), (b.wanted, b.motion, b.clock_s, b.weather));
                     assert_eq!((p.player, p.seq), (back.player, back.seq));
                 }
                 _ => assert_eq!(p, back),
@@ -496,8 +558,8 @@ mod tests {
         bad[0] = b'X';
         assert_eq!(decode(&bad), Err(DecodeError::BadMagic));
         let mut bad = good.clone();
-        bad[2] = 2;
-        assert_eq!(decode(&bad), Err(DecodeError::BadVersion(2)));
+        bad[2] = 1;
+        assert_eq!(decode(&bad), Err(DecodeError::BadVersion(1)), "a version 1 peer is told apart");
         let mut bad = good.clone();
         bad[3] = 99;
         assert_eq!(decode(&bad), Err(DecodeError::BadKind(99)));

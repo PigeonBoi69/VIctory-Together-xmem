@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::mp_feed::{self as feed, CameraBasis, MarkerPlayer, PlayerRow};
-use victory_mp::proto::flags;
+use victory_mp::proto::{self, flags, motion};
 use victory_mp::{Config, Event, Impair, Role, Session, Snapshot};
 
 const PLAYER_PED: usize = 0xab5_6e38;
@@ -39,8 +39,7 @@ const READ_BYTES: usize = 0x80;
 const CELL_M: f32 = 32.0;
 /// A remote player this near (metres) is in the world the game has streamed in, where pedestrians
 /// are; farther, only the drawn figure shows them.
-const PUPPET_MAX_M: f32 = 150.0;
-/// `[+0xabbe2e8]`: a camera object (found by `VICTORY_MP_CAMPROBE`, 2026-12-02:
+const PUPPET_MAX_M: f32 = 150.0;/// `[+0xabbe2e8]`: a camera object (found by `VICTORY_MP_CAMPROBE`, 2026-12-02:
 /// one run): at +0x90 three rows of 16 bytes, right, forward and up, then the
 /// camera's position, in the ped's cell-local frame (it turns with the view and
 /// follows the player). Its field of view was not found.
@@ -83,9 +82,7 @@ struct Pose {
 }
 
 fn f32_at(b: &[u8], at: usize) -> Option<f32> {
-    b.get(at..at + 4)
-        .and_then(|w| w.try_into().ok())
-        .map(f32::from_le_bytes)
+    b.get(at..at + 4).and_then(|w| w.try_into().ok()).map(f32::from_le_bytes)
 }
 
 /// The pose from the first [`READ_BYTES`] of a ped, or `None` where they
@@ -107,17 +104,10 @@ fn pose(ped: &[u8]) -> Option<Pose> {
     if local[0] == 0.0 && local[1] == 0.0 {
         return None;
     }
-    if !(0.9..=1.1).contains(&len)
-        || !in_cell(local[0])
-        || !in_cell(local[1])
-        || local[2].abs() > 5000.0
-    {
+    if !(0.9..=1.1).contains(&len) || !in_cell(local[0]) || !in_cell(local[1]) || local[2].abs() > 5000.0 {
         return None;
     }
-    let (cx, cy) = (
-        f32::from(cell as u16 as i16),
-        f32::from((cell >> 16) as u16 as i16),
-    );
+    let (cx, cy) = (f32::from(cell as u16 as i16), f32::from((cell >> 16) as u16 as i16));
     Some(Pose {
         pos: [cx * CELL_M + local[0], cy * CELL_M + local[1], local[2]],
         heading: fwd[1].atan2(fwd[0]),
@@ -135,22 +125,12 @@ fn read(at: usize, n: usize) -> Option<Vec<u8>> {
     let mut done = 0usize;
     // SAFETY: the kernel copies at most `n` bytes into `out`, and fails where
     // there is nothing to read.
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            at as *const _,
-            out.as_mut_ptr().cast(),
-            n,
-            &mut done,
-        )
-    };
+    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), n, &mut done) };
     (ok != 0 && done == n).then_some(out)
 }
 
 fn pointer(at: usize) -> usize {
-    read(at, 8)
-        .and_then(|b| b.try_into().ok())
-        .map_or(0, |b: [u8; 8]| u64::from_le_bytes(b) as usize)
+    read(at, 8).and_then(|b| b.try_into().ok()).map_or(0, |b: [u8; 8]| u64::from_le_bytes(b) as usize)
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -165,10 +145,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// a two-PC run drew a marker 49 m away that the list said was 5 m).
 fn camera_world(matrix: &[u8], local: [f32; 3]) -> Option<[f32; 3]> {
     let cell = u32::from_le_bytes(matrix.get(0x3c..0x40)?.try_into().ok()?);
-    let (cx, cy) = (
-        f32::from(cell as u16 as i16),
-        f32::from((cell >> 16) as u16 as i16),
-    );
+    let (cx, cy) = (f32::from(cell as u16 as i16), f32::from((cell >> 16) as u16 as i16));
     Some([cx * CELL_M + local[0], cy * CELL_M + local[1], local[2]])
 }
 
@@ -176,13 +153,7 @@ fn camera_world(matrix: &[u8], local: [f32; 3]) -> Option<[f32; 3]> {
 /// forward, up and the position) in the ped's world, or `None` where they are not
 /// a camera (not a rotation, not finite, far from the ped).
 fn camera_from(matrix: &[u8], pose: &Pose) -> Option<CameraBasis> {
-    let v = |at: usize| {
-        Some([
-            f32_at(matrix, at)?,
-            f32_at(matrix, at + 4)?,
-            f32_at(matrix, at + 8)?,
-        ])
-    };
+    let v = |at: usize| Some([f32_at(matrix, at)?, f32_at(matrix, at + 4)?, f32_at(matrix, at + 8)?]);
     let (right, forward, up, local) = (v(0)?, v(0x10)?, v(0x20)?, v(0x30)?);
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let rows = [right, forward, up];
@@ -195,12 +166,7 @@ fn camera_from(matrix: &[u8], pose: &Pose) -> Option<CameraBasis> {
         return None;
     }
     let pos = camera_world(matrix, local)?;
-    (distance(pos, pose.pos) <= CAMERA_NEAR_M).then_some(CameraBasis {
-        pos,
-        right,
-        forward,
-        up,
-    })
+    (distance(pos, pose.pos) <= CAMERA_NEAR_M).then_some(CameraBasis { pos, right, forward, up })
 }
 
 /// The camera now (the overlay calls this as it draws a frame).
@@ -212,12 +178,8 @@ fn read_camera() -> Option<CameraBasis> {
         CAMERA_WHY.store(why, Relaxed);
         None
     };
-    let Some(pose) = read(ped, READ_BYTES).and_then(|b| pose(&b)) else {
-        return fail(1);
-    };
-    let Some(matrix) = read(pointer(base + CAMERA) + CAMERA_MATRIX, 0x40) else {
-        return fail(2);
-    };
+    let Some(pose) = read(ped, READ_BYTES).and_then(|b| pose(&b)) else { return fail(1) };
+    let Some(matrix) = read(pointer(base + CAMERA) + CAMERA_MATRIX, 0x40) else { return fail(2) };
     let Some(cam) = camera_from(&matrix, &pose) else {
         let near = distance_ok(&matrix, &pose);
         if !near {
@@ -235,8 +197,7 @@ fn read_camera() -> Option<CameraBasis> {
 /// ways [`camera_from`] says no apart).
 fn distance_ok(matrix: &[u8], pose: &Pose) -> bool {
     let v = |at: usize| f32_at(matrix, 0x30 + at).unwrap_or(f32::NAN);
-    camera_world(matrix, [v(0), v(4), v(8)])
-        .is_some_and(|pos| distance(pos, pose.pos) <= CAMERA_NEAR_M)
+    camera_world(matrix, [v(0), v(4), v(8)]).is_some_and(|pos| distance(pos, pose.pos) <= CAMERA_NEAR_M)
 }
 
 /// Starts the mod when `VICTORY_MP` asks for it.
@@ -253,18 +214,14 @@ pub(crate) fn start(base: usize) {
         }
     };
     BASE.store(base, Relaxed);
-    let _ = std::thread::Builder::new()
-        .name("victory-mp-game".into())
-        .spawn(move || run(base, &cfg));
+    let _ = std::thread::Builder::new().name("victory-mp-game".into()).spawn(move || run(base, &cfg));
 }
 
 fn run(base: usize, cfg: &Config) {
     // The cheats' code check runs a second after the start; so does ours.
     std::thread::sleep(Duration::from_secs(2));
     if !crate::title_cheats::player_ped_code_ok(base) {
-        tracing::warn!(
-            "multiplayer: the game's code that loads the player's ped is not the one expected (another build?); the local player is not read"
-        );
+        tracing::warn!("multiplayer: the game's code that loads the player's ped is not the one expected (another build?); the local player is not read");
         return;
     }
     let session = match Session::start(cfg, Impair::default()) {
@@ -283,11 +240,18 @@ fn run(base: usize, cfg: &Config) {
     let mut test_dumped: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut local: Option<Pose> = None;
     let mut reads = 0u64;
+    // Since when the player has been read without a break: the world is loaded.
+    let mut in_world_since: Option<Instant> = None;
     loop {
         std::thread::sleep(READ_EVERY);
         let ped = pointer(base + PLAYER_PED);
-        if let Some(p) = read(ped, READ_BYTES).and_then(|b| pose(&b)) {
+        let read_now = read(ped, READ_BYTES).and_then(|b| pose(&b));
+        if read_now.is_none() {
+            in_world_since = None;
+        }
+        if let Some(p) = read_now {
             local = Some(p);
+            in_world_since.get_or_insert_with(Instant::now);
             let now = Instant::now();
             // Speed from where the ped was last time (the game's own value is not known).
             let speed = previous.map_or(0.0, |(t, was)| {
@@ -295,39 +259,41 @@ fn run(base: usize, cfg: &Config) {
                 (distance(p.pos, was) / dt).min(300.0)
             });
             previous = Some((now, p.pos));
-            let driving = pointer(base + PLAYER_VEHICLE) != 0;
+            let vehicle = pointer(base + PLAYER_VEHICLE);
+            let driving = vehicle != 0;
+            // Driving: the car's own place, heading, tilt and model.
+            let car = driving.then(|| read(vehicle, READ_BYTES)).flatten().and_then(|b| Some((pose(&b)?, tilt(&b)?)));
+            let (at, heading, pitch, roll) = match car {
+                Some((c, (pitch, roll))) => (c.pos, c.heading, pitch, roll),
+                None => (p.pos, p.heading, 0.0, 0.0),
+            };
+            let model = if driving { crate::title_cheats::vehicle_model_hash(vehicle).unwrap_or(0) } else { 0 };
+            if driving && model != 0 && !SAID_CAR.swap(true, Relaxed) {
+                tracing::info!(model = format_args!("{model:#018x}"), pitch, roll, "multiplayer: driving: the car's model and tilt are sent (first time)");
+            }
             session.set_local(Snapshot {
-                t_ms: 0,
-                pos: p.pos,
-                heading: p.heading,
+                vehicle: model,
+                pitch,
+                roll,
+                flags: if driving { flags::IN_VEHICLE | flags::DRIVER } else { 0 },
+                wanted: crate::title_cheats::local_wanted().unwrap_or(0),
+                motion: motion_of(speed, driving),
+                clock_s: crate::title_cheats::clock_now(base).unwrap_or(proto::NO_CLOCK),
+                weather: crate::title_cheats::weather_now(base).unwrap_or([255, 255]),
+                heading,
                 speed,
-                flags: if driving {
-                    flags::IN_VEHICLE | flags::DRIVER
-                } else {
-                    0
-                },
-                vehicle: 0,
+                ..Snapshot::at(0, at)
             });
             reads += 1;
             if reads == 1 {
-                tracing::info!(
-                    x = p.pos[0],
-                    y = p.pos[1],
-                    z = p.pos[2],
-                    heading = p.heading,
-                    "multiplayer: the local player was read from the ped (first time)"
-                );
+                tracing::info!(x = p.pos[0], y = p.pos[1], z = p.pos[2], heading = p.heading, "multiplayer: the local player was read from the ped (first time)");
             }
         }
         for e in session.drain_events() {
             match e {
                 Event::Connected { id } => tracing::info!(id, "multiplayer: connected"),
-                Event::PlayerJoined { id, name } => {
-                    tracing::info!(id, %name, "multiplayer: player joined")
-                }
-                Event::PlayerLeft { id, name } => {
-                    tracing::info!(id, %name, "multiplayer: player left")
-                }
+                Event::PlayerJoined { id, name } => tracing::info!(id, %name, "multiplayer: player joined"),
+                Event::PlayerLeft { id, name } => tracing::info!(id, %name, "multiplayer: player left"),
                 Event::Disconnected(why) => tracing::warn!(?why, "multiplayer: out of the session"),
             }
         }
@@ -340,11 +306,7 @@ fn run(base: usize, cfg: &Config) {
         for (i, tp) in crate::title_cheats::test_peds().into_iter().enumerate() {
             let alive = player_class != 0 && pointer(tp) == player_class;
             if alive != test_alive.get(i).copied().unwrap_or(false) {
-                tracing::info!(
-                    ped = format_args!("{tp:#x}"),
-                    alive,
-                    "multiplayer: a test ped changed state"
-                );
+                tracing::info!(ped = format_args!("{tp:#x}"), alive, "multiplayer: a test ped changed state");
                 test_alive.resize(i + 1, false);
                 test_alive[i] = alive;
             }
@@ -355,10 +317,7 @@ fn run(base: usize, cfg: &Config) {
                     crate::title_cheats::dump_ped(&format!("made, later {tp:#x}"), tp);
                 }
             }
-            if let Some(p) = (alive && crate::title_cheats::test_markers_on())
-                .then(|| read(tp, READ_BYTES).and_then(|b| pose(&b)))
-                .flatten()
-            {
+            if let Some(p) = (alive && crate::title_cheats::test_markers_on()).then(|| read(tp, READ_BYTES).and_then(|b| pose(&b))).flatten() {
                 test_markers.push(MarkerPlayer {
                     id: 6,
                     name: format!("Test ped {} (marker)", i + 1),
@@ -370,25 +329,40 @@ fn run(base: usize, cfg: &Config) {
                 });
             }
         }
+        // The session's world: the clock and the weather of its first player (the host
+        // when it plays; with a dedicated server the lowest id), and the wanted level of
+        // any player near enough to share it (VICTORY_MP_SHARED_WANTED=0: not shared).
+        // (Only once the player has been in the world a while: the game's clock and
+        // weather functions are not ready while it loads.)
+        if world_sync_on() && in_world_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(15)) {
+            crate::title_cheats::world_sync(world_want(&session, local));
+        }
         // A real pedestrian of the game's for each player near enough to be in the streamed
         // world (VICTORY_MP_PUPPETS=1): the cheats' tick on the game's update puts it at the
         // position given here.
-        crate::title_cheats::set_puppets(
-            session
-                .players()
-                .into_iter()
-                .filter_map(|p| {
-                    let (s, me) = (p.sample?, local?);
-                    (distance(s.pos, me.pos) <= PUPPET_MAX_M)
-                        .then_some((p.id, s.pos, s.heading, s.speed))
-                })
+        // (A player driving gets a car of their model instead: `set_remote_cars`.)
+        let near: Vec<(u8, victory_mp::Sample)> = session
+            .players()
+            .into_iter()
+            .filter_map(|p| {
+                let (s, me) = (p.sample?, local?);
+                (distance(s.pos, me.pos) <= PUPPET_MAX_M).then_some((p.id, s))
+            })
+            .collect();
+        let in_car = |s: &victory_mp::Sample| s.flags & flags::IN_VEHICLE != 0 && s.vehicle != 0;
+        crate::title_cheats::set_puppets(near.iter().filter(|(_, s)| !in_car(s)).map(|(id, s)| (*id, s.pos, s.heading, s.speed)).collect());
+        crate::title_cheats::set_remote_cars(
+            near.iter()
+                .filter(|(_, s)| in_car(s))
+                .map(|(id, s)| crate::title_cheats::CarTarget { player: *id, hash: s.vehicle, pos: s.pos, heading: s.heading, pitch: s.pitch, roll: s.roll })
                 .collect(),
         );
         // Where each other player is drawn now, for the markers.
         feed::publish_marker_players(
             test_markers
                 .into_iter()
-                .chain(session.players().into_iter().filter_map(|p| {
+                .chain(session.players().into_iter()
+                .filter_map(|p| {
                     p.sample.map(|s| MarkerPlayer {
                         id: p.id,
                         name: p.name,
@@ -432,16 +406,71 @@ fn run(base: usize, cfg: &Config) {
     }
 }
 
+/// Said once: the first drive's model and tilt.
+static SAID_CAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A body's nose-up pitch and right roll from its rows (+0x40 right, +0x50 forward, +0x60 up).
+fn tilt(b: &[u8]) -> Option<(f32, f32)> {
+    let (fz, rz, uz) = (f32_at(b, 0x58)?, f32_at(b, 0x48)?, f32_at(b, 0x68)?);
+    if ![fz, rz, uz].iter().all(|v| v.is_finite() && v.abs() <= 1.01) {
+        return None;
+    }
+    Some((fz.clamp(-1.0, 1.0).asin(), (-rz).atan2(uz)))
+}
+
+/// How a player moves, from their speed (m/s).
+fn motion_of(speed: f32, driving: bool) -> u8 {
+    match speed {
+        _ if driving => motion::STILL,
+        s if s < 0.4 => motion::STILL,
+        s if s < 2.6 => motion::WALK,
+        s if s < 5.5 => motion::RUN,
+        _ => motion::SPRINT,
+    }
+}
+
+/// Whether the clock, the weather and the wanted level are shared (on unless
+/// `VICTORY_MP_WORLD=0`).
+fn world_sync_on() -> bool {
+    std::env::var("VICTORY_MP_WORLD").map_or(true, |v| v.trim() != "0")
+}
+
+/// Players nearer than this (metres) share a wanted level.
+const SHARED_WANTED_M: f32 = 250.0;
+
+/// What the session asks of this game: the first player's clock and weather when that is
+/// not us, and the highest wanted level of the players near us.
+fn world_want(session: &Session, local: Option<Pose>) -> crate::title_cheats::WorldWant {
+    let me = session.status().id;
+    let players = session.players();
+    let first = players.iter().filter(|p| p.sample.is_some_and(|s| s.clock_s != proto::NO_CLOCK)).min_by_key(|p| p.id);
+    let leader = first.filter(|p| me.is_none_or(|me| p.id < me)).and_then(|p| p.sample);
+    let shared = std::env::var("VICTORY_MP_SHARED_WANTED").map_or(true, |v| v.trim() != "0");
+    let wanted_at_least = if shared {
+        players
+            .iter()
+            .filter_map(|p| p.sample)
+            .filter(|s| local.is_some_and(|me| distance(s.pos, me.pos) <= SHARED_WANTED_M))
+            .map(|s| s.wanted)
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    crate::title_cheats::WorldWant {
+        clock_s: leader.map(|s| s.clock_s),
+        weather: leader.map(|s| s.weather).filter(|w| w[1] != 255),
+        wanted_at_least,
+    }
+}
+
 /// The top-right list: one line of state and each other player with their
 /// distance from us and ping.
 fn list(session: &Session, local: Option<Pose>) -> (String, Vec<PlayerRow>) {
     let st = session.status();
     let state = match (st.role, st.connected, st.gone) {
         (Role::Host, ..) => format!("Hosting · {} in session", st.players),
-        (Role::Join, true, _) => format!(
-            "Joined · ping {}",
-            st.ping_ms.map_or("-".to_owned(), |p| format!("{p} ms"))
-        ),
+        (Role::Join, true, _) => format!("Joined · ping {}", st.ping_ms.map_or("-".to_owned(), |p| format!("{p} ms"))),
         (Role::Join, false, Some(why)) => format!("Out of the session ({why:?})"),
         (Role::Join, false, None) => "Joining...".to_owned(),
     };
@@ -456,10 +485,10 @@ fn list(session: &Session, local: Option<Pose>) -> (String, Vec<PlayerRow>) {
             if let Some(r) = p.rtt_ms {
                 parts.push(format!("{r} ms"));
             }
-            PlayerRow {
-                name: p.name,
-                detail: parts.join(" · "),
+            if let Some(stars) = p.sample.map(|s| s.wanted).filter(|w| *w > 0) {
+                parts.push("★".repeat(usize::from(stars)));
             }
+            PlayerRow { name: p.name, detail: parts.join(" · ") }
         })
         .collect();
     (state, rows)
@@ -470,21 +499,14 @@ fn rows(session: &Session, local: Option<Pose>) -> Vec<(String, String)> {
     let st = session.status();
     let state = match (st.role, st.connected, st.gone) {
         (Role::Host, ..) => format!("Hosting, {} player(s)", st.players),
-        (Role::Join, true, _) => format!(
-            "Joined as #{}, {} player(s), ping {}",
-            st.id.unwrap_or(0),
-            st.players,
-            st.ping_ms.map_or("-".to_owned(), |p| format!("{p} ms"))
-        ),
+        (Role::Join, true, _) => format!("Joined as #{}, {} player(s), ping {}", st.id.unwrap_or(0), st.players, st.ping_ms.map_or("-".to_owned(), |p| format!("{p} ms"))),
         (Role::Join, false, Some(why)) => format!("Out of the session: {why:?}"),
         (Role::Join, false, None) => "Joining...".to_owned(),
     };
     let mut rows = vec![("Status".to_owned(), state)];
     rows.push((
         "You".to_owned(),
-        local.map_or("the player is not read yet".to_owned(), |p| {
-            format!("{:.0}, {:.0}, {:.0}", p.pos[0], p.pos[1], p.pos[2])
-        }),
+        local.map_or("the player is not read yet".to_owned(), |p| format!("{:.0}, {:.0}, {:.0}", p.pos[0], p.pos[1], p.pos[2])),
     ));
     for p in session.players() {
         let at = match (p.sample, local) {
@@ -520,12 +542,7 @@ mod tests {
         // Sample 2 of the run: local (-12.10, -27.59, 7.01), cell word 0xff54ffb7
         // (x cell -73, y cell -172), facing +y.
         let p = pose(&ped([-12.10, -27.59, 7.01], [0.0, 1.0, 0.0], 0xff54_ffb7)).unwrap();
-        assert!(
-            (p.pos[0] - (-2348.10)).abs() < 1e-2
-                && (p.pos[1] - (-5531.59)).abs() < 1e-2
-                && p.pos[2] == 7.01,
-            "{p:?}"
-        );
+        assert!((p.pos[0] - (-2348.10)).abs() < 1e-2 && (p.pos[1] - (-5531.59)).abs() < 1e-2 && p.pos[2] == 7.01, "{p:?}");
         assert!((p.heading - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
     }
 
@@ -543,13 +560,7 @@ mod tests {
         camera_bytes_in(right, forward, up, pos, 0xff54_ffb7)
     }
 
-    fn camera_bytes_in(
-        right: [f32; 3],
-        forward: [f32; 3],
-        up: [f32; 3],
-        pos: [f32; 3],
-        cell: u32,
-    ) -> Vec<u8> {
+    fn camera_bytes_in(right: [f32; 3], forward: [f32; 3], up: [f32; 3], pos: [f32; 3], cell: u32) -> Vec<u8> {
         let mut b = vec![0u8; 0x40];
         b[0x3c..0x40].copy_from_slice(&cell.to_le_bytes());
         for (row, vals) in [(0usize, right), (0x10, forward), (0x20, up), (0x30, pos)] {
@@ -565,35 +576,17 @@ mod tests {
         // Sample 4 of the camera run: the camera at local (-13.25, -16.70, 7.42),
         // 3.8 m from the ped at local (-16.71, -18.37, 7.02), looking at it.
         let p = pose(&ped([-16.71, -18.37, 7.02], [-0.01, 1.0, 0.0], 0xff54_ffb7)).unwrap();
-        let b = camera_bytes(
-            [-0.48, 0.88, 0.0],
-            [-0.88, -0.48, -0.02],
-            [-0.02, -0.01, 1.0],
-            [-13.25, -16.70, 7.42],
-        );
+        let b = camera_bytes([-0.48, 0.88, 0.0], [-0.88, -0.48, -0.02], [-0.02, -0.01, 1.0], [-13.25, -16.70, 7.42]);
         let c = camera_from(&b, &p).unwrap();
-        assert!(
-            (c.pos[0] - (-2336.0 - 13.25)).abs() < 1e-2
-                && (c.pos[1] - (-5504.0 - 16.70)).abs() < 1e-2
-        );
+        assert!((c.pos[0] - (-2336.0 - 13.25)).abs() < 1e-2 && (c.pos[1] - (-5504.0 - 16.70)).abs() < 1e-2);
         assert!(distance(c.pos, p.pos) < 5.0);
         // It looks toward the ped.
         let to = [p.pos[0] - c.pos[0], p.pos[1] - c.pos[1]];
         assert!(to[0] * c.forward[0] + to[1] * c.forward[1] > 3.0);
         // Not a rotation, or far from the ped: not a camera.
-        let skew = camera_bytes(
-            [1.0, 0.5, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [-13.0, -16.0, 7.0],
-        );
+        let skew = camera_bytes([1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-13.0, -16.0, 7.0]);
         assert!(camera_from(&skew, &p).is_none());
-        let far = camera_bytes(
-            [-0.48, 0.88, 0.0],
-            [-0.88, -0.48, -0.02],
-            [-0.02, -0.01, 1.0],
-            [-13.25, 900.0, 7.42],
-        );
+        let far = camera_bytes([-0.48, 0.88, 0.0], [-0.88, -0.48, -0.02], [-0.02, -0.01, 1.0], [-13.25, 900.0, 7.42]);
         assert!(camera_from(&far, &p).is_none());
         assert!(camera_from(&[0u8; 0x40], &p).is_none());
     }
@@ -603,27 +596,11 @@ mod tests {
         // Samples 3 and 6 of the camera run: the same place, y = -16.70 in cell -172 and
         // y = 15.30 in cell -173, while the ped stays in cell -172.
         let p = pose(&ped([-16.71, -18.37, 7.02], [-0.01, 1.0, 0.0], 0xff54_ffb7)).unwrap();
-        let rows = (
-            [-0.48, 0.88, 0.0],
-            [-0.88, -0.48, -0.02],
-            [-0.02, -0.01, 1.0],
-        );
-        let a = camera_from(
-            &camera_bytes_in(rows.0, rows.1, rows.2, [-13.25, -16.70, 7.42], 0xff54_ffb7),
-            &p,
-        )
-        .unwrap();
-        let b = camera_from(
-            &camera_bytes_in(rows.0, rows.1, rows.2, [-13.25, 15.30, 7.42], 0xff53_ffb7),
-            &p,
-        )
-        .unwrap();
+        let rows = ([-0.48, 0.88, 0.0], [-0.88, -0.48, -0.02], [-0.02, -0.01, 1.0]);
+        let a = camera_from(&camera_bytes_in(rows.0, rows.1, rows.2, [-13.25, -16.70, 7.42], 0xff54_ffb7), &p).unwrap();
+        let b = camera_from(&camera_bytes_in(rows.0, rows.1, rows.2, [-13.25, 15.30, 7.42], 0xff53_ffb7), &p).unwrap();
         assert!(distance(a.pos, b.pos) < 1e-2, "{:?} {:?}", a.pos, b.pos);
-        assert!(
-            distance(b.pos, p.pos) < 6.0,
-            "the camera is near the ped, not 32 m off: {:?}",
-            b.pos
-        );
+        assert!(distance(b.pos, p.pos) < 6.0, "the camera is near the ped, not 32 m off: {:?}", b.pos);
     }
 
     #[test]
@@ -631,23 +608,11 @@ mod tests {
         let ok = ped([-5.0, -5.0, 2.0], [1.0, 0.0, 0.0], 0);
         assert!(pose(&ok).is_some());
         assert!(pose(&ped([f32::NAN, -5.0, 2.0], [1.0, 0.0, 0.0], 0)).is_none());
-        assert!(
-            pose(&ped([-5.0, -5.0, 2.0], [0.0, 0.0, 0.0], 0)).is_none(),
-            "no forward"
-        );
-        assert!(
-            pose(&ped([-5.0, -5.0, 2.0], [5.0, 0.0, 0.0], 0)).is_none(),
-            "not a unit vector"
-        );
-        assert!(
-            pose(&ped([100.0, -5.0, 2.0], [1.0, 0.0, 0.0], 0)).is_none(),
-            "outside its cell"
-        );
+        assert!(pose(&ped([-5.0, -5.0, 2.0], [0.0, 0.0, 0.0], 0)).is_none(), "no forward");
+        assert!(pose(&ped([-5.0, -5.0, 2.0], [5.0, 0.0, 0.0], 0)).is_none(), "not a unit vector");
+        assert!(pose(&ped([100.0, -5.0, 2.0], [1.0, 0.0, 0.0], 0)).is_none(), "outside its cell");
         assert!(pose(&ok[..0x70]).is_none(), "too short");
         assert!(pose(&[0u8; READ_BYTES]).is_none(), "zeroes");
-        assert!(
-            pose(&ped([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0)).is_none(),
-            "a ped not made yet"
-        );
+        assert!(pose(&ped([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 0)).is_none(), "a ped not made yet");
     }
 }
