@@ -12,6 +12,44 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 mod host;
+// The multiplayer addons (VIctory Together): off unless VICTORY_MP=1 or VICTORY_CHEATS=1.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod mp_cam;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod mp_feed;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod mp_game;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod mp_hooks;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod mp_probe;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod title_cheats;
+
+/// The title's settings update calls this first (`victory_loader::settings_hook`,
+/// only with the multiplayer addons on): their work on the game's update thread.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use mp_hooks::update_hook as title_settings_update_hook;
+
+/// What the title's ped spawn calls first (`victory_loader::spawn_hook`, with
+/// `VICTORY_MP_SPAWNTEST=1`): a remote player's character is made there. Must not unwind.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub extern "system" fn title_spawn_hook(
+    _a: usize,
+    _b: usize,
+    _c: usize,
+    _d: usize,
+    saved: *mut usize,
+) {
+    let _ = std::panic::catch_unwind(|| title_cheats::spawn_point(saved));
+}
+
+/// What the title's task-queue function calls first (`victory_loader::queue_hook`,
+/// only with the multiplayer addons on). Must not unwind.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
+    let _ = std::panic::catch_unwind(|| title_cheats::queue_point(phase, closure));
+}
 mod image_watch;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::frame_phase;

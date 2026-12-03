@@ -31,13 +31,17 @@ pub mod dualsense;
 pub mod frame_rate;
 pub mod haptics;
 pub mod keyboard_events;
+pub mod mp_patch;
 pub mod pad_effects;
 pub mod prepare;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 pub(crate) mod publish;
+pub mod queue_hook;
 pub mod resolution;
 pub mod resolve;
+pub mod settings_hook;
+pub mod spawn_hook;
 #[cfg(windows)]
 mod stacks;
 #[cfg(windows)]
@@ -46,6 +50,8 @@ mod threads;
 mod thunks;
 #[cfg(windows)]
 mod tls;
+#[cfg(windows)]
+pub use tls::{image_tls_index, is_redirected_load, is_tls_load, redirect_code, same_code};
 #[cfg(windows)]
 mod windows;
 

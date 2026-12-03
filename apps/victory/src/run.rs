@@ -56,7 +56,10 @@ pub fn run(
     // workers, probes): their Vulkan devices have no swapchain (lsfg-vk 1.0 refuses those) and the layer
     // would change their native pipeline key (`native_id`). This process's own Unix environment, which the
     // Vulkan loader and the layer read, is left as it was.
-    if ["LSFGVK_PROFILE", "LSFG_PROCESS"].iter().any(|k| std::env::var_os(k).is_some()) {
+    if ["LSFGVK_PROFILE", "LSFG_PROCESS"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+    {
         // SAFETY: the first thing `run` does, before any thread of ours is started.
         unsafe {
             std::env::set_var("DISABLE_LSFGVK", "1");
@@ -363,6 +366,24 @@ pub fn run(
         // The PadHaptics submix on the DualSense's actuators (VICTORY_DUALSENSE).
         // SAFETY: as above.
         unsafe { victory_loader::haptics::apply_asked(image.base(), size) };
+    }
+    // The multiplayer addons' call-ins (VIctory Together; each off unless
+    // VICTORY_MP=1 / VICTORY_CHEATS=1, the spawn one unless VICTORY_MP_SPAWNTEST=1):
+    // the game's settings update, its task queue and its ped spawn call ours first.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        let update: extern "system" fn(*mut u8) = victory_hle::title_settings_update_hook;
+        let queue: extern "system" fn(i32, usize) = victory_hle::title_queue_hook;
+        let spawn: extern "system" fn(usize, usize, usize, usize, *mut usize) =
+            victory_hle::title_spawn_hook;
+        // SAFETY: the image stays mapped and nothing of it has run yet; each hook is a
+        // function of ours of that signature that does not unwind.
+        unsafe {
+            victory_loader::settings_hook::apply_asked(image.base(), size, update as usize);
+            victory_loader::queue_hook::apply_asked(image.base(), size, queue as usize);
+            victory_loader::spawn_hook::apply_asked(image.base(), size, spawn as usize);
+        }
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");

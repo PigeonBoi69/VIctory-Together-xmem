@@ -181,6 +181,10 @@ case "$mode" in
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
 rm -f "$root/local/restart"
+# Multiplayer (VIctory Together) needs the network: without it the game runs in
+# a namespace of its own with none, as always.
+netns=n
+[ "${VICTORY_MP:-}" = 1 ] && netns=
 # While the game runs the PC neither sleeps nor counts as idle.
 inhibit=()
 if command -v systemd-inhibit >/dev/null && systemd-inhibit --what=sleep:idle true 2>/dev/null; then
@@ -191,7 +195,7 @@ if [ -n "${PROTON_DIR:-}" ]; then
     "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 else
   "${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
-    unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
+    unshare "-r${netns}m" --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 fi
 code=$?
 next=

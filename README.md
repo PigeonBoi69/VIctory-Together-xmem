@@ -1,3 +1,57 @@
+# VIctory Together (xmem edition)
+
+**[VIctory xmem](https://github.com/lobomfz/VIctory-xmem) with the
+[VIctory Together](https://github.com/PigeonBoi69/VIctory-Together) multiplayer addons**:
+play the same world with friends on Linux with an AMD card. Other players are shown as a
+3D character that follows where they go; sessions are hosted by a player or by the
+dedicated server (Windows, Linux, Docker).
+
+> **Alpha.** Off unless `VICTORY_MP=1`: without it this build runs exactly as VIctory xmem
+> does. Back up your save first. Other players slide (no walking animation yet) and all
+> look like the same character.
+
+## Switching an existing xmem folder to this build
+
+If VIctory xmem already runs on your PC (its `setup.sh` done), this keeps everything it
+built (Mesa, vkd3d-proton, the SDK) and only rebuilds VIctory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/PigeonBoi69/VIctory-Together/main/linux/install.sh | VT_XMEM_DIR=~/VIctory-xmem bash
+```
+
+(use your own xmem folder). It installs the VIctory Together launcher and the server,
+points your xmem folder at this repository (`git remote together`, branch `together`)
+and runs `./build.sh`. By hand instead:
+
+```sh
+cd ~/VIctory-xmem
+git remote add together https://github.com/PigeonBoi69/VIctory-Together-xmem.git
+git fetch together && git checkout -B together together/main
+./build.sh
+```
+
+## Playing together
+
+Open **VIctory Together** (the launcher), choose **VIctory xmem** as the engine and your
+xmem folder, then the **MULTIPLAYER** tab: Join (the host's or server's address, UDP
+47770) or Host. Or straight from xmem:
+
+```sh
+./run.sh play VICTORY_MP=1 VICTORY_MP_MODE=join VICTORY_MP_ADDR=192.168.1.20 VICTORY_MP_NAME=Me               VICTORY_MP_PUPPETS=1 VICTORY_MP_SPAWNTEST=1 VICTORY_CHEATS=1
+```
+
+With `VICTORY_MP=1`, `run.sh` keeps the network for the game (otherwise xmem runs it
+without one, as always).
+
+What was added to xmem: `crates/victory-mp` (protocol, host, client, dedicated server),
+`crates/victory-hle/src/{mp_*,title_cheats}.rs` and three checked code hooks in
+`crates/victory-loader` (`settings_hook`, `queue_hook`, `spawn_hook`), each applied only
+when switched on and only when the game's bytes are the expected ones.
+
+---
+
+*Everything below is VIctory xmem's own README.*
+
 # VIctory xmem
 
 [VIctory](https://github.com/Marvisak/VIctory) on Linux with an AMD card.
